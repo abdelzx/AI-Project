@@ -1,0 +1,4 @@
+# Python 3.9 or newer (tested with Python 3.11 and 3.13)
+# Tested versions: PyQt6 6.5.3 and 6.12.1, matplotlib 3.7.5 and 3.11.2
+PyQt6>=6.5,<7
+matplotlib>=3.7,<4
