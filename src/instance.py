@@ -2,12 +2,16 @@
 
 An instance describes the teams, the venues (halls) they play in, the time
 slots of the season, the slots in which every venue is available and the
-weights of the objective function.
+weights of the objective function.  The module also contains the random
+instance generator and the functions that read and write instances as JSON.
 
 Notation follows Section 2.1 of our report:
     n teams, G = n(n - 1) games, m = 2 * days time slots,
     game (i, j) is played at the home venue of team i.
 """
+
+import json
+import random
 
 SLOTS_PER_DAY = 2          # every day has an early and a late slot
 BAND_NAMES = ("early", "late")
@@ -29,7 +33,7 @@ class InstanceError(ValueError):
 class Instance:
     """A tournament scheduling instance and the lookup tables built from it.
 
-    Attributes set by the user:
+    Attributes set by the user (stored in the JSON file):
         name, team_names, venue_names, venue_of_team, n_days, available,
         min_rest, repeat_gap, rest_cap, weights
     Attributes derived in ``_build_tables`` (used by the algorithms):
@@ -159,3 +163,122 @@ class Instance:
             "Weights: " + ", ".join("%s=%s" % kv for kv in self.weights.items()),
         ]
         return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    def to_dict(self):
+        """Plain dictionary that can be written as JSON."""
+        return {
+            "name": self.name,
+            "teams": self.team_names,
+            "venues": self.venue_names,
+            "venue_of_team": self.venue_of_team,
+            "days": self.n_days,
+            "min_rest": self.min_rest,
+            "repeat_gap": self.repeat_gap,
+            "rest_cap": self.rest_cap,
+            "weights": self.weights,
+            # one string of 0/1 per venue, two characters per day (early, late)
+            "available": ["".join("1" if a else "0" for a in row)
+                          for row in self.available],
+        }
+
+    @staticmethod
+    def from_dict(data):
+        """Build an instance from the dictionary format of ``to_dict``."""
+        try:
+            available = [[ch == "1" for ch in row] for row in data["available"]]
+            return Instance(
+                name=data.get("name", "instance"),
+                team_names=data["teams"],
+                venue_names=data["venues"],
+                venue_of_team=data["venue_of_team"],
+                n_days=data["days"],
+                available=available,
+                min_rest=data.get("min_rest", 1),
+                repeat_gap=data.get("repeat_gap", 7),
+                rest_cap=data.get("rest_cap", 3),
+                weights=data.get("weights"),
+            )
+        except KeyError as missing:
+            raise InstanceError("The instance file has no field %s." % missing)
+        except (TypeError, AttributeError):
+            raise InstanceError("The instance file does not have the expected format.")
+
+
+def save_instance(inst, path):
+    """Write an instance to a JSON file."""
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(inst.to_dict(), handle, indent=2)
+
+
+def load_instance(path):
+    """Read an instance from a JSON file; raises InstanceError if it is not valid."""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except OSError as err:
+        raise InstanceError("Could not open the file: %s" % err)
+    except json.JSONDecodeError as err:
+        raise InstanceError("The file is not valid JSON: %s" % err)
+    if not isinstance(data, dict):
+        raise InstanceError("The instance file does not have the expected format.")
+    return Instance.from_dict(data)
+
+
+def team_name(index):
+    """Team A ... Team Z, then Team 27, Team 28, ..."""
+    if index < 26:
+        return "Team " + chr(ord("A") + index)
+    return "Team %d" % (index + 1)
+
+
+def generate_instance(n_teams, n_venues=None, n_days=None, availability=0.5,
+                      seed=1, min_rest=1, repeat_gap=7, weights=None, name=None):
+    """Generate a random instance.
+
+    n_teams      even number of teams (4 or more)
+    n_venues     number of halls; default 3n/4, so a quarter of the halls are
+                 shared by two teams (amateur leagues share halls)
+    n_days       length of the season; default 5(n - 1), which leaves each
+                 team a game roughly every 2.5 days
+    availability probability that a venue is open in a slot
+    seed         seed of the random generator, the same seed gives the same
+                 instance
+    """
+    if not isinstance(n_teams, int) or n_teams < 4 or n_teams % 2:
+        raise InstanceError("The number of teams must be even and at least 4.")
+    if n_venues is None:
+        n_venues = max(1, (3 * n_teams) // 4)
+    if n_days is None:
+        n_days = 5 * (n_teams - 1)
+    if not 1 <= n_venues <= n_teams:
+        raise InstanceError("The number of venues must be between 1 and the number of teams.")
+    if not 0.05 <= availability <= 1.0:
+        raise InstanceError("Availability must be between 5% and 100%.")
+    if n_days < 2 * (n_teams - 1):
+        raise InstanceError(
+            "The season is too short: every team plays %d games and can play "
+            "only one game a day, so at least %d days are needed."
+            % (2 * (n_teams - 1), 2 * (n_teams - 1)))
+    rng = random.Random(seed)
+    m = n_days * SLOTS_PER_DAY
+    # teams 0..V-1 get their own hall, the remaining teams share halls 0, 1, ...
+    venue_of_team = [t if t < n_venues else (t - n_venues) % n_venues
+                     for t in range(n_teams)]
+    available = []
+    for v in range(n_venues):
+        row = [rng.random() < availability for _ in range(m)]
+        # a hall must have clearly more open slots than home games
+        needed = 2 * (n_teams - 1) * venue_of_team.count(v)
+        closed = [t for t in range(m) if not row[t]]
+        rng.shuffle(closed)
+        while sum(row) < min(needed, m) and closed:
+            row[closed.pop()] = True
+        available.append(row)
+    if name is None:
+        name = "gen_n%d_v%d_d%d_a%d_s%d" % (
+            n_teams, n_venues, n_days, round(availability * 100), seed)
+    return Instance(name, [team_name(t) for t in range(n_teams)],
+                    ["Hall %d" % (v + 1) for v in range(n_venues)],
+                    venue_of_team, n_days, available, min_rest, repeat_gap,
+                    3, weights)
