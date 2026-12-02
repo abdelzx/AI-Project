@@ -4,13 +4,15 @@
 """
 
 import os
+import random
 import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fitness import evaluate
-from instance import Instance
+from instance import Instance, generate_instance
+from operators import mutate, random_chromosome, uniform_crossover
 
 
 def tiny_instance():
@@ -27,10 +29,6 @@ class EvaluationTests(unittest.TestCase):
         inst = tiny_instance()
         index = {game: g for g, game in enumerate(inst.games)}
         slots = [0] * inst.G
-        # day 1: A-B early (Hall 1), C-D early (Hall 3)
-        # day 2: A-C early,           B-D early
-        # day 3: A-D early,           B-C early
-        # day 4..6: the return games in the late slots
         plan = {(0, 1): 0, (2, 3): 0, (0, 2): 2, (1, 3): 2, (0, 3): 4, (1, 2): 4,
                 (1, 0): 7, (3, 2): 7, (2, 0): 9, (3, 1): 9, (3, 0): 11, (2, 1): 11}
         for game, slot in plan.items():
@@ -48,7 +46,6 @@ class EvaluationTests(unittest.TestCase):
         """Inserting a second game into an occupied (venue, slot) adds one H2."""
         inst = tiny_instance()
         index = {game: g for g, game in enumerate(inst.games)}
-        # start from the feasible plan above
         plan = {(0, 1): 0, (2, 3): 0, (0, 2): 2, (1, 3): 2, (0, 3): 4, (1, 2): 4,
                 (1, 0): 7, (3, 2): 7, (2, 0): 9, (3, 1): 9, (3, 0): 11, (2, 1): 11}
         slots = [0] * inst.G
@@ -56,12 +53,23 @@ class EvaluationTests(unittest.TestCase):
             slots[index[game]] = slot
         _, before = evaluate(inst, slots, detail=True)
         self.assertEqual(before["h2"], 0)
-        # Team A and Team D share Hall 1.  Move the A-D game onto the same
-        # slot as the A-B game (both at Hall 1 early on day 1) and only H2
-        # should go up by one.
         slots[index[(0, 3)]] = 0
         _, after = evaluate(inst, slots, detail=True)
         self.assertEqual(after["h2"] - before["h2"], 1)
+
+
+class OperatorTests(unittest.TestCase):
+    """Genetic operators of the GA."""
+    def test_operators_keep_venues_open(self):
+        """Random chromosomes, crossover and mutation never violate H3."""
+        inst = generate_instance(8, seed=2)
+        rng = random.Random(5)
+        a, b = random_chromosome(inst, rng), random_chromosome(inst, rng)
+        for _ in range(300):
+            child = uniform_crossover(a, b, rng)
+            mutate(inst, child, rng, 0.2)
+            self.assertEqual(evaluate(inst, child, detail=True)[1]["h3"], 0)
+            a, b = b, child
 
 
 if __name__ == "__main__":
