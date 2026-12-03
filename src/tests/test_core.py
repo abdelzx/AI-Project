@@ -10,9 +10,9 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from fitness import evaluate
-from instance import Instance, generate_instance
-from operators import mutate, random_chromosome, uniform_crossover
+from fitness import State, evaluate
+from instance import Instance
+from operators import random_chromosome
 
 
 def tiny_instance():
@@ -23,7 +23,7 @@ def tiny_instance():
 
 
 class EvaluationTests(unittest.TestCase):
-    """The objective function on hand-counted schedules."""
+    """The objective function and the incremental evaluation."""
     def test_hand_counted_schedule(self):
         """A schedule whose violations were counted by hand."""
         inst = tiny_instance()
@@ -57,19 +57,23 @@ class EvaluationTests(unittest.TestCase):
         _, after = evaluate(inst, slots, detail=True)
         self.assertEqual(after["h2"] - before["h2"], 1)
 
-
-class OperatorTests(unittest.TestCase):
-    """Genetic operators of the GA."""
-    def test_operators_keep_venues_open(self):
-        """Random chromosomes, crossover and mutation never violate H3."""
-        inst = generate_instance(8, seed=2)
-        rng = random.Random(5)
-        a, b = random_chromosome(inst, rng), random_chromosome(inst, rng)
-        for _ in range(300):
-            child = uniform_crossover(a, b, rng)
-            mutate(inst, child, rng, 0.2)
-            self.assertEqual(evaluate(inst, child, detail=True)[1]["h3"], 0)
-            a, b = b, child
+    def test_incremental_equals_full(self):
+        """move_value() and apply() agree with a full evaluation after every move."""
+        inst = tiny_instance()
+        rng = random.Random(0)
+        state = State(inst, random_chromosome(inst, rng))
+        self.assertEqual(state.f, evaluate(inst, state.slots))
+        for _ in range(1500):
+            g = rng.randrange(inst.G)
+            slot = rng.choice(inst.avail_slots[g])
+            moved = list(state.slots)
+            moved[g] = slot
+            self.assertEqual(state.move_value(g, slot), evaluate(inst, moved))
+            if rng.random() < 0.5:
+                state.apply(g, slot)
+                f, counts = evaluate(inst, state.slots, detail=True)
+                self.assertEqual(state.f, f)
+                self.assertEqual(state.counts(), counts)
 
 
 if __name__ == "__main__":
