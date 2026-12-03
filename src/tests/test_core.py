@@ -11,8 +11,10 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fitness import State, evaluate
-from instance import Instance
-from operators import random_chromosome
+from ga import run_ga
+from instance import Instance, generate_instance
+from ma import run_ma
+from operators import mutate, random_chromosome, uniform_crossover
 
 
 def tiny_instance():
@@ -74,6 +76,60 @@ class EvaluationTests(unittest.TestCase):
                 f, counts = evaluate(inst, state.slots, detail=True)
                 self.assertEqual(state.f, f)
                 self.assertEqual(state.counts(), counts)
+
+
+class OperatorTests(unittest.TestCase):
+    """Genetic operators of the GA."""
+    def test_operators_keep_venues_open(self):
+        """Random chromosomes, crossover and mutation never violate H3."""
+        inst = generate_instance(8, seed=2)
+        rng = random.Random(5)
+        a, b = random_chromosome(inst, rng), random_chromosome(inst, rng)
+        for _ in range(300):
+            child = uniform_crossover(a, b, rng)
+            mutate(inst, child, rng, 0.2)
+            self.assertEqual(evaluate(inst, child, detail=True)[1]["h3"], 0)
+            a, b = b, child
+
+
+class AlgorithmTests(unittest.TestCase):
+    """Reproducibility, budget and parameter checks of the GA and the MA."""
+    def test_same_seed_same_result(self):
+        """Two runs with the same seed give the same schedule and history."""
+        inst = generate_instance(8, seed=1)
+        for run in (run_ga, run_ma):
+            first = run(inst, {"budget": 3000}, seed=11)
+            second = run(inst, {"budget": 3000}, seed=11)
+            self.assertEqual(first.slots, second.slots)
+            self.assertEqual(first.history, second.history)
+
+    def test_budget_is_respected(self):
+        """The GA uses exactly B evaluations, the MA at most one tried slot more."""
+        inst = generate_instance(8, seed=1)
+        self.assertEqual(run_ga(inst, {"budget": 2500}, seed=1).evaluations, 2500)
+        used = run_ma(inst, {"budget": 2500}, seed=1).evaluations
+        self.assertLessEqual(used, 2500 + 1)
+        self.assertGreaterEqual(used, 2500)
+
+    def test_search_beats_random_start(self):
+        """Best f never gets worse during a run and ends below the start value."""
+        inst = generate_instance(8, seed=1)
+        for run in (run_ga, run_ma):
+            result = run(inst, {"budget": 5000}, seed=3)
+            values = [f for _, f in result.history]
+            self.assertTrue(all(b <= a for a, b in zip(values, values[1:])))
+            self.assertLess(values[-1], values[0])
+            self.assertEqual(result.f, values[-1])
+
+    def test_bad_parameters_are_rejected(self):
+        """Parameters out of range raise ValueError."""
+        inst = generate_instance(8, seed=1)
+        with self.assertRaises(ValueError):
+            run_ga(inst, {"pop_size": 2})
+        with self.assertRaises(ValueError):
+            run_ga(inst, {"mutation_rate": 1.5})
+        with self.assertRaises(ValueError):
+            run_ma(inst, {"ls_steps": 0})
 
 
 if __name__ == "__main__":
