@@ -361,3 +361,70 @@ class State:
         self.slots[g] = b
         self.f = value
         return value
+
+
+def describe_violations(inst, slots, limit=200):
+    """Human-readable list of the violations of a schedule (for the GUI and CLI)."""
+    lines = []
+    m = inst.m
+    by_key = {}
+    for g, slot in enumerate(slots):
+        venue = inst.game_venue[g]
+        if not inst.available[venue][slot]:
+            lines.append("H3  %s is closed on %s (%s)" % (
+                inst.venue_names[venue], inst.slot_label(slot), inst.game_label(g)))
+        by_key.setdefault(venue * m + slot, []).append(g)
+    for key, group in sorted(by_key.items()):
+        if len(group) > 1:
+            lines.append("H2  %s hosts %d games on %s: %s" % (
+                inst.venue_names[key // m], len(group), inst.slot_label(key % m),
+                "; ".join(inst.game_label(g) for g in group)))
+    rest = [0] * (2 * inst.G)
+    for team, games in enumerate(inst.team_games):
+        name = inst.team_names[team]
+        seq = sorted((slots[g], 2 * g + side) for g, side in games)
+        prev_day = None
+        run_side, run_len = -1, 0
+        early = 0
+        for slot, code in seq:
+            day = slot // SLOTS_PER_DAY
+            early += 1 if slot % SLOTS_PER_DAY == 0 else 0
+            if prev_day is None:
+                rest[code] = inst.rest_cap
+            else:
+                gap = day - prev_day - 1
+                if gap < 0:
+                    lines.append("H1  %s plays twice on day %d" % (name, day + 1))
+                if gap < inst.min_rest:
+                    lines.append("S1  %s has %d rest day(s) before day %d"
+                                 % (name, max(gap, 0), day + 1))
+                rest[code] = 0 if gap < 0 else min(gap, inst.rest_cap)
+            side = code & 1
+            if side == run_side:
+                run_len += 1
+                if run_len > 3:
+                    lines.append("S4  %s plays game %d in a row %s on day %d" % (
+                        name, run_len, "at home" if side == 0 else "away", day + 1))
+            else:
+                run_side, run_len = side, 1
+            prev_day = day
+        diff = abs(2 * early - len(seq)) // 2
+        if diff:
+            lines.append("S3  %s has %d early and %d late games"
+                         % (name, early, len(seq) - early))
+    for g in range(inst.G):
+        diff = abs(rest[2 * g] - rest[2 * g + 1])
+        if diff:
+            lines.append("S2  %s on %s: rest differs by %d day(s)" % (
+                inst.game_label(g), inst.slot_label(slots[g]), diff))
+        h = inst.rev[g]
+        if g < h:
+            gap = abs(slots[g] // SLOTS_PER_DAY - slots[h] // SLOTS_PER_DAY)
+            if gap < inst.repeat_gap:
+                lines.append("S5  %s and the return game are only %d day(s) apart"
+                             % (inst.game_label(g), gap))
+    lines.sort()
+    if len(lines) > limit:
+        extra = len(lines) - limit
+        lines = lines[:limit] + ["... and %d more" % extra]
+    return lines
