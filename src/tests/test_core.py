@@ -16,6 +16,7 @@ from greedy import round_robin_order, run_greedy
 from instance import Instance, generate_instance
 from ma import run_ma
 from operators import mutate, random_chromosome, uniform_crossover
+from stats import rank_sum_test, summary
 
 
 def tiny_instance():
@@ -131,6 +132,26 @@ class AlgorithmTests(unittest.TestCase):
             run_ga(inst, {"mutation_rate": 1.5})
         with self.assertRaises(ValueError):
             run_ma(inst, {"ls_steps": 0})
+
+
+class StatsTests(unittest.TestCase):
+    """The statistics helpers."""
+    def test_summary(self):
+        """Mean, median, standard deviation, best and worst of a small sample."""
+        s = summary([2, 4, 4, 4, 5, 5, 7, 9])
+        self.assertEqual(s["mean"], 5)
+        self.assertEqual(s["median"], 4.5)
+        self.assertAlmostEqual(s["std"], 2.13809, places=4)
+        self.assertEqual((s["best"], s["worst"]), (2, 9))
+
+    def test_rank_sum_known_value(self):
+        """Checked against scipy.stats.mannwhitneyu (asymptotic method, with
+        continuity correction): U = 10.0, p = 0.0028272720911168."""
+        a = [1.1, 2.2, 3.3, 4.4, 5.5, 6.6, 7.7, 8.8, 9.9, 10.1]
+        b = [5.6, 7.8, 9.1, 10.2, 11.3, 12.4, 13.5, 14.6, 15.7, 16.8]
+        u, z, p = rank_sum_test(a, b)
+        self.assertEqual(u, 10.0)
+        self.assertAlmostEqual(p, 0.0028272720911168, places=10)
 
 
 if __name__ == "__main__":
