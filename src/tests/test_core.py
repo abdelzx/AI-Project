@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fitness import State, evaluate
 from ga import run_ga
+from greedy import round_robin_order, run_greedy
 from instance import Instance, generate_instance
 from ma import run_ma
 from operators import mutate, random_chromosome, uniform_crossover
@@ -45,41 +46,36 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(f, 5 * 20)
 
     def test_double_booking_adds_one_h2(self):
-        """Inserting a second game into an occupied (venue, slot) adds one H2."""
-        inst = tiny_instance()
-        index = {game: g for g, game in enumerate(inst.games)}
-        plan = {(0, 1): 0, (2, 3): 0, (0, 2): 2, (1, 3): 2, (0, 3): 4, (1, 2): 4,
-                (1, 0): 7, (3, 2): 7, (2, 0): 9, (3, 1): 9, (3, 0): 11, (2, 1): 11}
-        slots = [0] * inst.G
-        for game, slot in plan.items():
-            slots[index[game]] = slot
-        _, before = evaluate(inst, slots, detail=True)
-        self.assertEqual(before["h2"], 0)
-        slots[index[(0, 3)]] = 0
-        _, after = evaluate(inst, slots, detail=True)
-        self.assertEqual(after["h2"] - before["h2"], 1)
+        """Moving a game onto another game in the same hall adds exactly one H2."""
+        inst = generate_instance(8, seed=1)
+        result = run_greedy(inst)
+        self.assertEqual(result.counts["hard"], 0)
+        slots = list(result.slots)
+        venue_games = [g for g in range(inst.G) if inst.game_venue[g] == 0]
+        slots[venue_games[0]] = slots[venue_games[1]]
+        self.assertEqual(evaluate(inst, slots, detail=True)[1]["h2"], 1)
 
     def test_incremental_equals_full(self):
         """move_value() and apply() agree with a full evaluation after every move."""
-        inst = tiny_instance()
-        rng = random.Random(0)
-        state = State(inst, random_chromosome(inst, rng))
-        self.assertEqual(state.f, evaluate(inst, state.slots))
-        for _ in range(1500):
-            g = rng.randrange(inst.G)
-            slot = rng.choice(inst.avail_slots[g])
-            moved = list(state.slots)
-            moved[g] = slot
-            self.assertEqual(state.move_value(g, slot), evaluate(inst, moved))
-            if rng.random() < 0.5:
-                state.apply(g, slot)
-                f, counts = evaluate(inst, state.slots, detail=True)
-                self.assertEqual(state.f, f)
-                self.assertEqual(state.counts(), counts)
+        for n in (4, 8, 12):
+            inst = generate_instance(n, seed=7)
+            rng = random.Random(n)
+            state = State(inst, random_chromosome(inst, rng))
+            self.assertEqual(state.f, evaluate(inst, state.slots))
+            for _ in range(1500):
+                g, slot = rng.randrange(inst.G), rng.randrange(inst.m)
+                moved = list(state.slots)
+                moved[g] = slot
+                self.assertEqual(state.move_value(g, slot), evaluate(inst, moved))
+                if rng.random() < 0.5:
+                    state.apply(g, slot)
+                    f, counts = evaluate(inst, state.slots, detail=True)
+                    self.assertEqual(state.f, f)
+                    self.assertEqual(state.counts(), counts)
 
 
 class OperatorTests(unittest.TestCase):
-    """Genetic operators of the GA."""
+    """Genetic operators and the game order of the baseline."""
     def test_operators_keep_venues_open(self):
         """Random chromosomes, crossover and mutation never violate H3."""
         inst = generate_instance(8, seed=2)
@@ -90,6 +86,11 @@ class OperatorTests(unittest.TestCase):
             mutate(inst, child, rng, 0.2)
             self.assertEqual(evaluate(inst, child, detail=True)[1]["h3"], 0)
             a, b = b, child
+
+    def test_round_robin_order_has_every_game_once(self):
+        """The circle-method order is a permutation of all games."""
+        inst = generate_instance(10, seed=1)
+        self.assertEqual(sorted(round_robin_order(inst)), list(range(inst.G)))
 
 
 class AlgorithmTests(unittest.TestCase):
