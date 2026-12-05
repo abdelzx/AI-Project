@@ -1,0 +1,11 @@
+instance,teams,algorithm,setting,seed,time_s,cpu_s
+league16,16,GA,budget=300000,1,60.8252,60.5266
+league16,16,GA,budget=300000,2,61.4807,61.1287
+league16,16,GA,budget=300000,3,60.0184,59.7920
+league16,16,GA,budget=300000,4,60.4736,60.0988
+league16,16,GA,budget=300000,5,59.8023,59.6890
+league16,16,MA,budget=300000,1,58.0273,57.7621
+league16,16,MA,budget=300000,2,57.5208,57.3344
+league16,16,MA,budget=300000,3,58.0622,57.8926
+league16,16,MA,budget=300000,4,58.0224,57.8547
+league16,16,MA,budget=300000,5,59.1207,59.0563
