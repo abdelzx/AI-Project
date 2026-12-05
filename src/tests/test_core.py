@@ -6,6 +6,7 @@
 import os
 import random
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -13,9 +14,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from fitness import State, evaluate
 from ga import run_ga
 from greedy import round_robin_order, run_greedy
-from instance import Instance, generate_instance
+from instance import Instance, InstanceError, generate_instance, load_instance, save_instance
 from ma import run_ma
 from operators import mutate, random_chromosome, uniform_crossover
+from schedule_io import ScheduleError, load_schedule, save_schedule_csv, save_schedule_json
 from stats import rank_sum_test, summary
 
 
@@ -33,17 +35,23 @@ class EvaluationTests(unittest.TestCase):
         inst = tiny_instance()
         index = {game: g for g, game in enumerate(inst.games)}
         slots = [0] * inst.G
+        # day 1: A-B early (Hall 1), C-D early (Hall 3)
+        # day 2: A-C early,           B-D early
+        # day 3: A-D early,           B-C early
+        # day 4..6: the return games in the late slots
         plan = {(0, 1): 0, (2, 3): 0, (0, 2): 2, (1, 3): 2, (0, 3): 4, (1, 2): 4,
                 (1, 0): 7, (3, 2): 7, (2, 0): 9, (3, 1): 9, (3, 0): 11, (2, 1): 11}
         for game, slot in plan.items():
             slots[index[game]] = slot
         f, c = evaluate(inst, slots, detail=True)
         self.assertEqual((c["h1"], c["h2"], c["h3"]), (0, 0, 0))
+        # every team plays on 6 consecutive days: 5 pairs without a rest day
         self.assertEqual(c["s1"], 4 * 5)
+        # all teams always have the same rest (0), except in round 1 (both fresh)
         self.assertEqual(c["s2"], 0)
-        self.assertEqual(c["s3"], 0)
-        self.assertEqual(c["s4"], 0)
-        self.assertEqual(c["s5"], 0)
+        self.assertEqual(c["s3"], 0)          # 3 early and 3 late games each
+        self.assertEqual(c["s4"], 0)          # nobody has 4 home or away in a row
+        self.assertEqual(c["s5"], 0)          # return games are 3 days later
         self.assertEqual(f, 5 * 20)
 
     def test_double_booking_adds_one_h2(self):
@@ -132,6 +140,44 @@ class AlgorithmTests(unittest.TestCase):
             run_ga(inst, {"mutation_rate": 1.5})
         with self.assertRaises(ValueError):
             run_ma(inst, {"ls_steps": 0})
+
+
+class FileTests(unittest.TestCase):
+    """Instance and schedule files and the handling of invalid input."""
+    def test_instance_round_trip(self):
+        """Saving and loading an instance gives the same instance."""
+        inst = generate_instance(8, seed=4)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "inst.json")
+            save_instance(inst, path)
+            again = load_instance(path)
+        self.assertEqual(inst.to_dict(), again.to_dict())
+
+    def test_schedule_round_trip(self):
+        """Saving and loading a schedule (CSV and JSON) gives the same slots."""
+        inst = generate_instance(8, seed=4)
+        slots = run_greedy(inst).slots
+        with tempfile.TemporaryDirectory() as folder:
+            for name, save in (("s.csv", save_schedule_csv), ("s.json", save_schedule_json)):
+                path = os.path.join(folder, name)
+                save(inst, slots, path)
+                self.assertEqual(load_schedule(inst, path), slots)
+
+    def test_invalid_input_is_reported(self):
+        """Wrong generator values and wrong files raise clear errors."""
+        with self.assertRaises(InstanceError):
+            generate_instance(7)
+        with self.assertRaises(InstanceError):
+            generate_instance(8, n_days=5)
+        with self.assertRaises(InstanceError):
+            load_instance("this_file_does_not_exist.json")
+        inst = generate_instance(4, seed=1)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "bad.csv")
+            with open(path, "w") as handle:
+                handle.write("day,time,home,away,venue\n1,early,Team A,Team B,Hall 1\n")
+            with self.assertRaises(ScheduleError):
+                load_schedule(inst, path)
 
 
 class StatsTests(unittest.TestCase):
