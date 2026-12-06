@@ -1,12 +1,10 @@
 """Graphical user interface (PyQt6).
 
-Three tabs follow the order in which the tool is used:
+Four tabs follow the order in which the tool is used:
     1. Instance   enter the problem parameters, or load an instance file
     2. Solve      choose an algorithm, set its parameters and watch the run
     3. Schedule   look at the solution, check its violations, export it
-
-The Compare tab will be added after Marwan finishes his experiments
-module; for now the comparison runs with `python main.py compare`.
+    4. Compare    run the algorithms side by side and export the results
 
 The algorithms run in a worker thread so the window stays responsive and a
 run can be stopped.
@@ -27,6 +25,8 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 
 import plots
+from experiments import (compare_algorithms, write_runs_csv, write_summary_csv,
+                         write_times_csv)
 from fitness import (CONSTRAINT_TEXT, HARD_KEYS, SOFT_KEYS, describe_violations,
                      evaluate)
 from instance import (DEFAULT_WEIGHTS, InstanceError, generate_instance,
@@ -77,6 +77,41 @@ class SolveWorker(QThread):
         except Exception as err:                   # shown to the user, not hidden
             self.failed.emit(str(err))
 
+
+class CompareWorker(QThread):
+    """Runs the comparison (several runs of several algorithms) in the background."""
+
+    progress = pyqtSignal(int, int, str)
+    done = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(self, inst, algorithms, runs, seed, params_by_alg):
+        """Remember the comparison to run."""
+        super().__init__()
+        self.inst, self.algorithms, self.runs = inst, algorithms, runs
+        self.seed, self.params_by_alg = seed, params_by_alg
+        self._stop = False
+
+    def stop(self):
+        """Ask the comparison to end after the current generation."""
+        self._stop = True
+
+    def run(self):
+        """Thread body: run the comparison and emit done or failed."""
+        try:
+            result = compare_algorithms(
+                self.inst, self.algorithms, self.runs, self.seed, self.params_by_alg,
+                on_run=lambda k, total, row: self.progress.emit(
+                    k, total, "%s seed %d: f = %d" % (row["algorithm"], row["seed"], row["f"])),
+                should_stop=lambda: self._stop)
+            self.done.emit(result)
+        except Exception as err:
+            self.failed.emit(str(err))
+
+
+# ----------------------------------------------------------------------
+# Small widgets
+# ----------------------------------------------------------------------
 class PlotCanvas(FigureCanvasQTAgg):
     """A matplotlib figure inside the window.
 
@@ -229,6 +264,7 @@ class MainWindow(QMainWindow):
         self.result = None          # last RunResult shown in the Schedule tab
         self.shown_slots = None     # schedule shown in the Schedule tab
         self.shown_title = ""
+        self.compare_result = None
         self.worker = None
         self.curve_x, self.curve_y = [], []
         # every algorithm keeps its own parameter values (budget and seed are shared)
@@ -241,10 +277,12 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._build_instance_tab(), "1. Instance")
         self.tabs.addTab(self._build_solve_tab(), "2. Solve")
         self.tabs.addTab(self._build_schedule_tab(), "3. Schedule")
+        self.tabs.addTab(self._build_compare_tab(), "4. Compare")
         self._build_menu()
         self.statusBar().showMessage("Generate or load an instance to start.")
         self._load_fields("MA")
         self._algorithm_changed()
+        self.tabs.currentChanged.connect(lambda _: self._update_compare_note())
 
     # -- helpers ---------------------------------------------------------
     def error(self, text):
@@ -428,6 +466,7 @@ class MainWindow(QMainWindow):
         self.inst = inst
         self.result = None
         self.shown_slots = None
+        self.compare_result = None
         self.txt_instance.setPlainText(inst.summary())
         rows = []
         for t, name in enumerate(inst.team_names):
@@ -446,6 +485,7 @@ class MainWindow(QMainWindow):
         self.lbl_pm_hint.setText("1/G = %.5f for this instance" % (1.0 / inst.G))
         self._reset_solve_view()
         self._show_schedule(None, "")
+        self._clear_compare()
         self.statusBar().showMessage(
             "Instance %s: %d teams, %d games, %d slots." % (inst.name, inst.n, inst.G, inst.m))
 
@@ -912,6 +952,211 @@ class MainWindow(QMainWindow):
         self._show_schedule(slots, "file %s, f = %d" % (os.path.basename(path), f))
         self.sched_tabs.setCurrentIndex(2)
         self.tabs.setCurrentIndex(2)
+
+    # -- tab 4: compare ---------------------------------------------------------
+    def _build_compare_tab(self):
+        """Create the widgets of the Compare tab."""
+        page = QWidget()
+        layout = QHBoxLayout(page)
+        left = QVBoxLayout()
+        box = QGroupBox("Comparison on the current instance")
+        form = QFormLayout(box)
+        self.chk_alg = {}
+        for key in ("Greedy", "GA", "MA"):
+            chk = QCheckBox(FULL_NAMES[key]); chk.setChecked(True)
+            self.chk_alg[key] = chk
+            form.addRow(chk)
+        self.sp_runs = QSpinBox(); self.sp_runs.setRange(2, 200); self.sp_runs.setValue(10)
+        self.sp_cseed = QSpinBox(); self.sp_cseed.setRange(0, 999999); self.sp_cseed.setValue(1)
+        form.addRow("Runs per algorithm:", self.sp_runs)
+        form.addRow("First seed:", self.sp_cseed)
+        note = QLabel("Every algorithm gets the same instance, the same seeds and the "
+                      "same budget. The greedy baseline is deterministic, so it runs "
+                      "once. Parameters are taken from the Solve tab:")
+        note.setWordWrap(True)
+        form.addRow(note)
+        self.lbl_cparams = QLabel(""); self.lbl_cparams.setWordWrap(True)
+        self.lbl_cparams.setStyleSheet("color: #444444;")
+        form.addRow(self.lbl_cparams)
+        left.addWidget(box)
+        row = QHBoxLayout()
+        self.btn_compare = QPushButton("Run comparison")
+        self.btn_compare.clicked.connect(self.compare_clicked)
+        self.btn_cstop = QPushButton("Stop"); self.btn_cstop.setEnabled(False)
+        self.btn_cstop.clicked.connect(self.stop_clicked)
+        row.addWidget(self.btn_compare); row.addWidget(self.btn_cstop)
+        left.addLayout(row)
+        self.bar_compare = QProgressBar(); self.bar_compare.setRange(0, 100)
+        left.addWidget(self.bar_compare)
+        self.lbl_cstatus = QLabel(""); self.lbl_cstatus.setWordWrap(True)
+        left.addWidget(self.lbl_cstatus)
+        btn_csv = QPushButton("Export results (CSV)...")
+        btn_csv.clicked.connect(self.export_compare_dialog)
+        btn_png = QPushButton("Save figures (PNG)...")
+        btn_png.clicked.connect(self.save_figures_dialog)
+        left.addWidget(btn_csv); left.addWidget(btn_png)
+        left.addStretch(1)
+
+        right = QVBoxLayout()
+        right.addWidget(QLabel("Summary of the final f over the runs (lower is better)"))
+        self.tbl_compare = make_table(["Algorithm", "Runs", "Mean f", "Median f", "Std. dev.",
+                                       "Best f", "Worst f", "Success %", "Mean time (s)",
+                                       "Generations"])
+        self.tbl_compare.setMaximumHeight(140)
+        right.addWidget(self.tbl_compare)
+        self.lbl_test = QLabel(""); self.lbl_test.setWordWrap(True)
+        right.addWidget(self.lbl_test)
+        charts = QSplitter(Qt.Orientation.Horizontal)
+        self.canvas_box = PlotCanvas()
+        self.canvas_conv = PlotCanvas()
+        charts.addWidget(self.canvas_box); charts.addWidget(self.canvas_conv)
+        right.addWidget(charts, 1)
+
+        holder = QWidget(); holder.setLayout(left); holder.setMaximumWidth(350)
+        layout.addWidget(holder)
+        layout.addLayout(right, 1)
+        return page
+
+    def _update_compare_note(self):
+        """Show in the Compare tab which parameter values each algorithm will use."""
+        lines = ["Budget B = %d evaluations" % self.sp_budget.value()]
+        for name in ("GA", "MA"):
+            p = self.collect_params(name)
+            text = "%s: P=%d, pc=%.2f, pm=%.5f, E=%d" % (
+                name, p["pop_size"], p["crossover_rate"], p["mutation_rate"] or 0, p["elite"])
+            if name == "MA":
+                text += ", pLS=%.2f, L=%d, q=%s" % (
+                    p["ls_rate"], p["ls_steps"], p["ls_sample"] or "all")
+            lines.append(text)
+        self.lbl_cparams.setText("\n".join(lines))
+
+    def _clear_compare(self):
+        """Empty the comparison table and the two figures."""
+        self.tbl_compare.setRowCount(0)
+        self.lbl_test.setText("")
+        self.lbl_cstatus.setText("")
+        self.bar_compare.setValue(0)
+        for canvas in (self.canvas_box, self.canvas_conv):
+            canvas.plot(plots.message_figure, "Run a comparison to see the figure")
+
+    def compare_clicked(self):
+        """Check the parameters and start the comparison in a worker thread."""
+        if not self.need_instance() or self.busy():
+            return
+        algorithms = [key for key, chk in self.chk_alg.items() if chk.isChecked()]
+        if not algorithms:
+            self.error("Tick at least one algorithm to compare.")
+            return
+        params_by_alg = {}
+        for name in algorithms:
+            params = self.collect_params(name)
+            problem = self.check_params(name, params)
+            if problem:
+                self.error("The %s parameters in the Solve tab cannot be used.\n\n%s"
+                           % (name, problem))
+                return
+            params_by_alg[name] = params
+        self._clear_compare()
+        self._update_compare_note()
+        self.worker = CompareWorker(self.inst, algorithms, self.sp_runs.value(),
+                                    self.sp_cseed.value(), params_by_alg)
+        self.worker.progress.connect(self.on_compare_progress)
+        self.worker.done.connect(self.on_compare_done)
+        self.worker.failed.connect(self.on_compare_failed)
+        self.btn_compare.setEnabled(False)
+        self.btn_cstop.setEnabled(True)
+        self.statusBar().showMessage("Comparison running ...")
+        self.worker.start()
+
+    def on_compare_progress(self, done, total, text):
+        """Update the progress bar after every finished run."""
+        self.bar_compare.setValue(int(100 * done / total))
+        self.lbl_cstatus.setText("Run %d of %d finished. %s" % (done, total, text))
+
+    def on_compare_done(self, result):
+        """Show the summary table, the test result and the two figures."""
+        self.btn_compare.setEnabled(True)
+        self.btn_cstop.setEnabled(False)
+        if not result["rows"]:
+            self.statusBar().showMessage("Comparison stopped before the first run finished.")
+            return
+        self.compare_result = result
+        rows = []
+        for name, s in result["summary"].items():
+            rows.append([name, s["count"], "%.1f" % s["mean"], "%.1f" % s["median"],
+                         "%.1f" % s["std"], s["best"], s["worst"], "%.0f" % s["success"],
+                         "%.3f" % s["time_mean"], "%.0f" % s["generations"]])
+        fill_table(self.tbl_compare, rows)
+        lines = []
+        for a, b, u, z, p in result["tests"]:
+            verdict = "significant" if p < 0.05 else "not significant"
+            lines.append("Wilcoxon rank-sum test %s vs %s: z = %.2f, p = %.3g (%s at 0.05)"
+                         % (a, b, z, p, verdict))
+        self.lbl_test.setText("\n".join(lines))
+        samples = {name: [r["f"] for r in result["rows"] if r["algorithm"] == name]
+                   for name in result["summary"]}
+        big = max(max(v) for v in samples.values()) > 20 * min(min(v) for v in samples.values()) > 0
+        self.canvas_box.plot(plots.boxplot_figure, samples, "Final f of each run",
+                             log_y=big)
+        curves = {}
+        for name, (xs, ys) in result["curves"].items():
+            curves[name] = ([xs[-1]], [ys[-1]]) if name == "Greedy" else (xs, ys)
+        self.canvas_conv.plot(plots.convergence_figure, curves,
+                              "Mean best f during the runs",
+                              log_y=min(min(y) for _, y in curves.values()) > 0)
+        state = "finished" if result["complete"] else "stopped early (partial results)"
+        self.statusBar().showMessage("Comparison %s." % state)
+        self.lbl_cstatus.setText("Comparison %s: %d runs." % (state, len(result["rows"])))
+
+    def on_compare_failed(self, text):
+        """Show the error of a failed comparison."""
+        self.btn_compare.setEnabled(True)
+        self.btn_cstop.setEnabled(False)
+        self.error("The comparison failed.\n\n%s" % text)
+
+    def export_compare_dialog(self):
+        """Ask for a file name and export the comparison results."""
+        if self.compare_result is None:
+            self.error("There are no comparison results yet. Run a comparison first.")
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export results", "comparison.csv",
+                                              "CSV files (*.csv)")
+        if path:
+            self.export_compare_to(path)
+
+    def export_compare_to(self, path):
+        """Write summary, single runs and times (three CSV files)."""
+        base = path[:-4] if path.lower().endswith(".csv") else path
+        try:
+            write_summary_csv(self.compare_result, base + ".csv")
+            write_runs_csv(self.compare_result["rows"], base + "_runs.csv")
+            write_times_csv(self.compare_result["rows"], base + "_times.csv")
+            self.statusBar().showMessage(
+                "Results exported: %s.csv, %s_runs.csv and %s_times.csv"
+                % ((os.path.basename(base),) * 3))
+        except OSError as err:
+            self.error("The files could not be written.\n\n%s" % err)
+
+    def save_figures_dialog(self):
+        """Ask for a file name and save the two figures."""
+        if self.compare_result is None:
+            self.error("There are no figures yet. Run a comparison first.")
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Save figures", "comparison.png",
+                                              "PNG files (*.png)")
+        if path:
+            self.save_figures_to(path)
+
+    def save_figures_to(self, path):
+        """Save the box plot and the convergence plot as PNG files (300 DPI)."""
+        base = path[:-4] if path.lower().endswith(".png") else path
+        try:
+            self.canvas_box.figure.savefig(base + "_boxplot.png", dpi=300)
+            self.canvas_conv.figure.savefig(base + "_convergence.png", dpi=300)
+            self.statusBar().showMessage("Figures saved: %s_boxplot.png and %s_convergence.png"
+                                         % ((os.path.basename(base),) * 2))
+        except OSError as err:
+            self.error("The figures could not be written.\n\n%s" % err)
 
     def closeEvent(self, event):
         """Stop a running worker before the window closes."""
