@@ -3,6 +3,8 @@
 26CSCI05I Logic and Artificial Intelligence, Fall 2026, Phase 2
 Group 35, Project 11
 
+Repository: https://github.com/abdelzx/AI-Project
+
 The program builds the schedule of a double round-robin league (every pair of
 teams plays twice, once in each team's hall). Halls can be shared by two teams
 and are only open in some time slots. Three methods are implemented and can be
@@ -72,7 +74,7 @@ python src/main.py figures --out figures
 | `show` | prints the calendar of every venue and the table of every team |
 | `compare` | repeated runs with mean, median, standard deviation, best, worst, the Wilcoxon rank-sum test, a box plot and a log |
 | `experiment` | repeats runs while one parameter is varied, writes a CSV and a convergence figure |
-| `study` | repeats all experiments of the report (about one hour on two cores) |
+| `study` | repeats all experiments of the report (one to two hours, two runs at a time) |
 | `figures` | draws the figures of the report from the files in `data/results` |
 
 `python src/main.py <command> --help` lists the options of a command.
@@ -113,7 +115,8 @@ G35_P11_Implementation/
 ## 5. Result files
 
 `data/results` holds the output of `python src/main.py study`, which is what
-the tables and figures of the report were made from.
+the tables and figures of the report were made from. `environment.txt` in the
+same folder describes the machine the study was run on.
 
 | Files | Experiment |
 | --- | --- |
@@ -136,13 +139,16 @@ cd src
 python -m unittest discover -s tests -v
 ```
 
-The tests check the objective function against a schedule counted by hand,
-compare the incremental evaluation with the full evaluation after thousands of
-random moves, and check that runs are reproducible and respect the budget.
+There are 20 tests. They check the objective function against four schedules
+counted by hand (one of them with a known number of H1, H2 and H3 violations),
+check directly that the greedy schedule of every instance file breaks no hard
+constraint, compare the incremental evaluation with the full evaluation after
+thousands of random moves, and check that runs are reproducible and respect
+the budget.
 
 ## 7. Run times
 
-With the default budget of 60,000 evaluations one run takes about 3 s for
-8 teams, 6 s for 12 teams and 12 s for 16 teams on our test machine, and less
-than a minute for 32 teams. Larger budgets can be typed into the GUI; the
+With the default budget of 60,000 evaluations one run takes about 4 s for
+8 teams, 9 s for 12 teams and 17 s for 16 teams on our test machine (Windows 10,
+Ryzen 5 5600X, Python 3.11), and a little over a minute for 32 teams. Larger budgets can be typed into the GUI; the
 *Stop* button ends a run after the current generation.
