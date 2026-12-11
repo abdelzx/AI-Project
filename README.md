@@ -1,5 +1,7 @@
 # Sports Tournament Scheduling with a Genetic and a Memetic Algorithm
 
+Repository Link: https://github.com/abdelzx/AI-Project/
+
 26CSCI05I Logic and Artificial Intelligence, Fall 2026, Phase 2
 Group 35, Project 11
 
